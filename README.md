@@ -149,10 +149,4 @@ Para compartir mi trabajo utilicé GitHub. Seguí estos pasos:
 
 ## 10. Resultado final
 
-Como resultado, desarrollé un mini agente de inteligencia artificial utilizando Python y Gemini. Con este proyecto pude practicar la programación, conocer cómo funciona la conexión con una API y aprender a preparar y publicar un proyecto en GitHub.
-
-La documentación permite que otra persona pueda conocer la estructura del proyecto y seguir los pasos necesarios para instalarlo, configurarlo y ejecutarlo.
-
----
-
-**Fin de la documentación.**
+ desarrollé un mini agente de inteligencia artificial utilizando Python y Gemini. Con este proyecto pude practicar la programación, conocer cómo funciona la conexión con una API y aprender a preparar y publicar un proyecto en GitHub.
