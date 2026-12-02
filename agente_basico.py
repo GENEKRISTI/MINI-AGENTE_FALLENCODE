@@ -1,5 +1,6 @@
 from datetime import datetime
 import html
+import time
 import json
 import os
 from pathlib import Path
@@ -14,17 +15,13 @@ from google import genai
 from google.genai import types
 
 
-MODELO_POR_DEFECTO = "gemini-3.5-flash"
+MODELO_POR_DEFECTO = "gemini-3.6-flash"
 
 
 POOL_AUTO_INICIAL = [
-    "gemini-3.5-flash",
     "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash",
+    "gemini-3.6-flash"
 ]
-
 
 CATALOGO_COMPLETO = [
     "gemini-3.5-flash",
@@ -41,8 +38,9 @@ CATALOGO_COMPLETO = [
 
 
 def obtener_api_key() -> str:
-    load_dotenv()
+    load_dotenv(override=True)
     key = os.environ.get("GEMINI_API_KEY", "").strip()
+    print("API cargada correctamente:", bool(key))
 
     if not key:
         key = input("Pega tu GEMINI_API_KEY: ").strip()
@@ -174,90 +172,71 @@ def ver_web_o_buscar(url_o_consulta: str) -> str:
     encabezados = {"User-Agent": "Mozilla/5.0"}
 
     try:
-
         if objetivo.startswith(("http://", "https://")):
-
             solicitud = urllib.request.Request(
                 objetivo,
                 headers=encabezados
             )
 
             with urllib.request.urlopen(
-                solicitud,
-                timeout=12
+                solicitud, timeout=15
             ) as respuesta:
-
-                contenido = respuesta.read().decode(
-                    "utf-8",
-                    errors="replace"
+                pagina = respuesta.read().decode(
+                    "utf-8", errors="replace"
                 )
 
-            contenido = re.sub(
+            pagina = re.sub(
                 r"<script.*?</script>|<style.*?</style>",
-                " ",
-                contenido,
-                flags=re.S | re.I
+                " ", pagina, flags=re.S | re.I
             )
-
-            contenido = re.sub(
-                r"<[^>]+>",
-                " ",
-                contenido
-            )
-
-            contenido = html.unescape(
-                re.sub(r"\s+", " ", contenido)
+            pagina = re.sub(r"<[^>]+>", " ", pagina)
+            pagina = html.unescape(
+                re.sub(r"\s+", " ", pagina)
             ).strip()
 
-            return contenido[:8000]
+            return pagina[:8000]
 
-        url_api = (
-            "https://api.duckduckgo.com/"
-            f"?q={quote_plus(objetivo)}&format=json&no_html=1"
+        url = (
+            "https://html.duckduckgo.com/html/?q="
+            + quote_plus(objetivo)
         )
 
         solicitud = urllib.request.Request(
-            url_api,
-            headers=encabezados
+            url, headers=encabezados
         )
 
         with urllib.request.urlopen(
-            solicitud,
-            timeout=12
+            solicitud, timeout=15
         ) as respuesta:
-
-            datos = json.loads(
-                respuesta.read().decode(
-                    "utf-8",
-                    errors="replace"
-                )
+            pagina = respuesta.read().decode(
+                "utf-8", errors="replace"
             )
+
+        resultados = re.findall(
+            r'<a[^>]*class="result__a"[^>]*href="([^"]+)"'
+            r'[^>]*>(.*?)</a>',
+            pagina,
+            flags=re.S | re.I
+        )
+
+        if not resultados:
+            return "No se encontraron resultados. Intenta otra búsqueda."
 
         lineas = []
 
-        if datos.get("AbstractText"):
-            lineas.append(
-                f"Resumen: {datos['AbstractText']} "
-                f"({datos.get('AbstractURL', '')})"
-            )
+        for enlace, titulo in resultados[:8]:
+            titulo = html.unescape(
+                re.sub(r"<[^>]+>", "", titulo)
+            ).strip()
 
-        for elemento in datos.get("RelatedTopics", [])[:6]:
+            lineas.append(f"- {titulo}\n  Enlace: {enlace}")
 
-            if isinstance(elemento, dict) and elemento.get("Text"):
-
-                lineas.append(
-                    f"- {elemento['Text']} | "
-                    f"{elemento.get('FirstURL', '')}"
-                )
-
-        return (
-            "\n".join(lineas)
-            if lineas
-            else f"Sin resultados para: {objetivo}"
-        )
+        return "\n".join(lineas)
 
     except Exception as error:
         return f"Error en consulta web: {error}"
+
+
 
 
 def enviar_con_pool(
@@ -267,19 +246,15 @@ def enviar_con_pool(
     modelo_actual: str
 ) -> tuple[str, str]:
 
-    orden = [modelo_actual] + [
-        modelo for modelo in pool_activo
-        if modelo != modelo_actual
-    ]
+    orden = pool_activo.copy()
+
+    if modelo_actual not in orden:
+        orden.append(modelo_actual)
 
     for modelo in orden:
-
-        try:
-
-            respuesta = cliente.models.generate_content(
-                model=modelo,
-                contents=historial,
-                config=types.GenerateContentConfig(
+        for intento in range(3):
+            try:
+                configuracion = types.GenerateContentConfig(
                     system_instruction=(
                         "Eres un asistente de consola en español. "
                         "Responde de forma clara y práctica. "
@@ -293,21 +268,56 @@ def enviar_con_pool(
                         ver_web_o_buscar
                     ]
                 )
-            )
 
-            return (
-                respuesta.text or "(Sin respuesta de texto)",
-                modelo
-            )
+                chat = cliente.chats.create(
+                    model=modelo,
+                    history=historial[:-1],
+                    config=configuracion
+                )
 
-        except Exception as error:
-            print(f"[Aviso] No se pudo usar {modelo}: {error}")
+                respuesta = chat.send_message(
+                    historial[-1].parts[0].text
+                )
+
+                return (
+                    respuesta.text or "(Sin respuesta de texto)",
+                    modelo
+                )
+
+            except Exception as error:
+                mensaje = str(error)
+
+                error_temporal = any(
+                    codigo in mensaje
+                    for codigo in ("503", "500", "502", "504")
+                )
+
+                print(
+                    f"[Aviso] Modelo {modelo}, "
+                    f"intento {intento + 1}: {mensaje}"
+                )
+
+                if error_temporal and intento < 2:
+                    espera = 2 ** (intento + 1)
+                    print(
+                        f"[Reintento] Esperando {espera} segundos..."
+                    )
+                    time.sleep(espera)
+                    continue
+
+                break
 
     return (
-        "No se pudo obtener respuesta. Revisa la conexión, "
-        "la API Key, la cuota y los nombres de los modelos.",
+        "No fue posible obtener respuesta de los modelos "
+        "disponibles. Inténtalo más tarde.",
         modelo_actual
     )
+
+
+
+
+
+
 
 
 def exportar_conversacion(
@@ -322,10 +332,7 @@ def exportar_conversacion(
     carpeta = Path("historial_chats")
     carpeta.mkdir(exist_ok=True)
 
-    marca_tiempo = datetime.now().strftime(
-        "%Y%m%d_%H%M%S"
-    )
-
+    marca_tiempo = datetime.now().strftime("%Y%m%d_%H%M%S")
     archivo = carpeta / f"sesion_{marca_tiempo}.txt"
 
     archivo.write_text(
@@ -336,12 +343,10 @@ def exportar_conversacion(
     print(f"Conversación guardada en: {archivo.resolve()}")
 
     if abrir_notepad and os.name == "nt":
-
         subprocess.Popen([
             "notepad.exe",
             str(archivo.resolve())
         ])
-
 
 def guardar_ultimo_script(
     ultimo_texto_ia: str,
@@ -443,6 +448,32 @@ def main() -> None:
         if comando == "notepad":
             exportar_conversacion(registro_texto, abrir_notepad=True)
             continue
+
+          
+        if comando.startswith("crear "):
+            partes = mensaje.split(maxsplit=1)
+            nombre = partes[1].strip().strip('"')
+
+            contenido = input("Escribe el contenido del archivo: ")
+
+            resultado = guardar_local(nombre, contenido)
+            print(resultado)
+            continue
+
+        if comando.startswith("leer "):
+            partes = mensaje.split(maxsplit=1)
+            ruta = partes[1].strip().strip('"')
+
+            print(leer_local(ruta))
+            continue
+
+        if comando.startswith("buscar "):
+            partes = mensaje.split(maxsplit=1)
+            consulta = partes[1]
+
+            print(ver_web_o_buscar(consulta))
+            continue
+
 
         if comando.startswith("script"):
             partes = mensaje.split(maxsplit=1)
